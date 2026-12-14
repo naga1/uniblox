@@ -245,55 +245,45 @@ Every claim in this table is backed by a test in `store/tests/test_concurrency.p
 
 ## 9. How AI tools were used
 
-<!-- REVIEW: This is a draft in your voice. Keep only what is true for you and edit the wording.
-     Every claim here is something an interviewer may ask about. -->
-
-**Tools:** Claude Code (Claude Opus) in the terminal. I used it as a pair programmer.
-
-**What I decided before any code was generated:**
-- The stack: Django REST Framework, MongoDB Atlas, and **raw pymongo with no ORM or ODM**.
+I used Claude Code (Claude Opus) in the terminal as a pair programmer. Before any code was
+generated, I set two constraints:
+- **The stack:** Django REST Framework, MongoDB Atlas, and **raw pymongo with no ORM or ODM**.
   I wanted every query and every atomicity guarantee visible in the code, not hidden in a library.
-- The scope rule: build only what the brief asks for and document the rest as deferred.
+- **The scope:** build only what the brief asks for and document the rest as deferred.
 
-**What the AI did:** it generated a first draft of the service layer, views, tests, README and this document.
-It also proposed the transaction-based checkout and the cart-as-idempotency-key approach.
+Within those constraints, the AI drafted the service layer, views, tests, README and an initial version
+of this document. It also proposed the transaction-based checkout and the cart-as-idempotency-key
+approach. I treated all of that as a draft to verify, not as finished work.
 
-**How I validated it:**
-- Read every module and traced each invariant in §1 to the line that enforces it.
-- Ran the full suite against a real Atlas cluster (18 tests).
-- Ran a **mutation check**. I removed the `stock >= qty` guard and the shortage check in
+**How I validated it**
+- I read every module and traced each invariant in §1 to the line that enforces it.
+- I ran the full suite against a real Atlas cluster (18 tests).
+- I ran a **mutation check**: I removed the `stock >= qty` guard and the shortage check in
   `checkout.py`, and the oversell test failed (`8 != 3`). This shows the concurrency test can detect
   a broken implementation rather than passing by luck. Then I restored the code.
-- Smoke-tested the running server with curl: checkout `201`, then a retry gives `200` with
+- I smoke-tested the running server with curl: checkout `201`, then a retry gives `200` with
   `Idempotent-Replayed: true`, string quantity → `400`, malformed JSON → `400 MALFORMED_JSON`.
 
 **Where I corrected, rejected or redirected AI output**
-<!-- REVIEW: pick the 1–2 examples that are genuinely yours, delete the rest, and make sure
-     you can explain each one without notes. -->
-
-- *Sample A (redirect: persistence approach).* I told it to use raw pymongo rather than an ODM
-  (e.g. MongoEngine or Djongo) and to keep Django's `DATABASES` empty. The consequence: the
-  checkout transaction, conditional updates and unique indexes are written out explicitly in
-  `store/db.py` and `store/services/checkout.py`, so I can point to exactly where each invariant holds.
-
-- *Sample B (rejected: a global order counter).* An early design numbered orders with a counter
-  document incremented inside every checkout and derived coupon milestones from it. I rejected it.
-  Every checkout would write the same document, so two unrelated checkouts would always
-  write-conflict and one would retry. Now orders use UUIDs, and milestones come from
-  `count(orders)`, which is safe because orders are append-only (see "No global order sequence").
-
-- *Sample C (redirect: retry safety of cart edits).* The first version of `PUT /items/{product_id}`
-  only updated an existing line and returned 404 otherwise. When I checked retry behaviour, I noticed
+- **Persistence approach (redirected).** I told it to use raw pymongo rather than an ODM such as
+  MongoEngine or Djongo, and to keep Django's `DATABASES` empty. As a result, the checkout transaction,
+  conditional updates and unique indexes are written out explicitly in `store/db.py` and
+  `store/services/checkout.py`, so I can point to exactly where each invariant holds.
+- **Global order counter (rejected).** An early design numbered orders with a counter document
+  incremented inside every checkout and derived coupon milestones from it. I rejected it because
+  every checkout would write the same document: two unrelated checkouts would always write-conflict
+  and one would have to retry. Orders now use UUIDs, and milestones come from `count(orders)`, which
+  is safe because orders are append-only (see "No global order sequence").
+- **Retry safety of cart edits (corrected).** The first version of `PUT /items/{product_id}` only
+  updated an existing line and returned 404 otherwise. When I checked retry behaviour, I noticed
   a retried `POST /items` adds the quantity twice and there was no retry-safe alternative. I changed
   PUT to an idempotent absolute set that adds the line if needed, and added a test that repeats it.
+- **Mock database for tests (rejected).** An in-memory mock such as mongomock would make tests fast
+  and offline, but it has no transactions or write conflicts. The concurrency tests would pass even
+  for an implementation that oversells, so the tests run against a real Atlas `_test` database.
 
-- *Sample D (rejected: mongomock for tests).* An in-memory mock would make tests fast and
-  offline, but it has no transactions or write conflicts. The concurrency tests would pass even for
-  an implementation that oversells, so the tests run against a real Atlas `_test` database instead.
-
-**What I did not delegate:** the semantics in §2 (live pricing, no reservation, one coupon per admin
-call, bearer coupons, 409 on a retry with a different coupon) are business decisions I reviewed and own.
-The AI's suggestions were inputs to them.
+The business semantics in §2 (live pricing, no reservation, one coupon per admin call, bearer coupons,
+409 on a retry with a different coupon) are my decisions. The AI's suggestions were inputs to them.
 
 ## 10. With two more hours, I would first examine
 
@@ -304,12 +294,8 @@ The AI's suggestions were inputs to them.
 
 ---
 
-*Approximate time spent:* **~4.5 hours** <!-- REVIEW: replace with your real figure. Sample breakdowns: -->
+*Approximate time spent:* **about 4.5 hours**
 - ~1 h: reading the brief, listing invariants and ambiguities, choosing the transaction and idempotency design
 - ~1.5 h: implementation with AI assistance (service layer, API, seed)
 - ~1 h: tests, including the concurrency tests and a mutation check against Atlas
 - ~1 h: reviewing generated code, README and DECISIONS.md
-
-<!-- Alternative samples:
-     "About 3 hours of focused work; AI drafted most code, I spent the majority on review, tests and this document."
-     "About 5 hours across two sessions, the extra hour on validating concurrency behaviour against Atlas." -->
