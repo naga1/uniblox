@@ -199,7 +199,7 @@ A useful whole-system check: for each product, `initial stock = current stock + 
 
 **Retries and lost responses.** If the server commits but the client never receives the response, the client retries and gets the same order (`200`). If the commit outcome is unknown to the server (network blip during commit), pymongo retries `commitTransaction`, which is idempotent on the server. A domain error (stock, coupon, empty cart) is *not* retried; it aborts the transaction and becomes an HTTP 4xx.
 
-Every row in this table except the report row is backed by a test in `store/tests/test_concurrency.py`. The cart-edit race test asserts that the cart's final contents always equal the order's lines.
+Every row in this table is backed by a test in `store/tests/test_concurrency.py`. The cart-edit race test asserts that the cart's final contents always equal the order's lines. The report test takes reports continuously while coupon checkouts commit and asserts `total_discount = redeemed × per-order discount` in every one. With the snapshot transaction removed from `reports.py`, it failed in 3 of 3 runs.
 
 ---
 
@@ -258,10 +258,13 @@ approach. I treated all of that as a draft to verify, not as finished work.
 
 **How I validated it**
 - I read every module and traced each invariant in §1 to the line that enforces it.
-- I ran the full suite against a real Atlas cluster (22 tests).
+- I ran the full suite against a real Atlas cluster (23 tests).
 - I ran a **mutation check**: I removed the `stock >= qty` guard and the shortage check in
   `checkout.py`, and the oversell test failed (`8 != 3`). This shows the concurrency test can detect
   a broken implementation rather than passing by luck. Then I restored the code.
+  I did the same for reporting: running the report without its snapshot transaction made the
+  report-during-checkout test fail in 3 of 3 runs. A report counted a coupon as redeemed before
+  its order's discount appeared in revenue.
 - I smoke-tested the running server with curl: checkout `201`, then a retry gives `200` with
   `Idempotent-Replayed: true`, string quantity → `400`, malformed JSON → `400 MALFORMED_JSON`.
 
@@ -291,7 +294,7 @@ The business semantics in §2 (live pricing, no reservation, one coupon per admi
 1. **Invariant fuzzing under real concurrency.** Run gunicorn with several workers and a load script firing random interleavings of edits, checkouts (with and without coupons) and admin generations. After each run, assert I1–I9, especially `initial stock = stock + sold`. This would also measure retry latency on the limited SKU.
 2. **Transaction retry limits.** Lower `with_transaction`'s effective deadline, add `maxCommitTimeMS`, and map timeout exhaustion to `503` with `Retry-After`. Checkout replay makes that safe for the client.
 3. **`expected_total_cents` precondition** at checkout, so price changes are never a surprise.
-4. **A report-during-checkout test**: assert that `redeemed coupons = orders with a discount` in every report taken while checkouts run.
+4. **Checkout latency under contention**: record how many `with_transaction` retries a hot-SKU checkout needs, and expose that as a metric.
 
 ---
 

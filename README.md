@@ -41,6 +41,7 @@ barrier and fire competing HTTP requests:
 - 5 checkouts race for one coupon: exactly one gets the discount. The rest get `409` and leave inventory untouched.
 - 6 simultaneous admin coupon generations: exactly one coupon for the milestone.
 - Concurrent adds to one cart never lose an update, and a cart edit racing its checkout either lands in the order or is rejected. The order always matches the cart's final contents.
+- Reports taken continuously while coupon checkouts commit are each internally consistent (the redeemed-coupon count matches the discount in revenue).
 
 ## Seed data
 

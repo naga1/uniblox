@@ -1,4 +1,9 @@
 """Competing and repeated operations: the core reliability guarantees."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+from rest_framework.test import APIClient
+
 from store.tests.base import StoreTestCase
 
 LIMITED = "desk-mat-limited"  # stock 3
@@ -98,3 +103,60 @@ class ConcurrentCartEditTests(StoreTestCase):
                              {l["product_id"]: l["quantity"] for l in checkout.json()["lines"]})
             if edit.status_code == 409:
                 self.assertEqual(edit.json()["error"]["code"], "CART_ALREADY_CHECKED_OUT")
+
+
+class ConcurrentReportTests(StoreTestCase):
+    def test_reports_taken_during_checkouts_are_internally_consistent(self):
+        """Every report must reflect one instant: a coupon counted as redeemed must have
+        its order's discount in revenue, and vice versa. Reading orders and coupons at
+        different moments while checkouts commit would break these equalities."""
+        coupons = []
+        for _ in range(3):
+            for _ in range(2):  # n=2 in tests
+                self.checkout(self.new_cart(("cable", 1)))
+            coupons.append(self.client.post("/api/admin/coupons/generate").json()["code"])
+        mouse_discount = 259  # floor(2599 * 10%); each coupon checkout buys exactly 1 mouse
+
+        coupon_carts = [(self.new_cart(("mouse", 1)), code) for code in coupons]
+        plain_carts = [self.new_cart(("cable", 1)) for _ in range(3)]
+        done = Event()
+        reports = []
+
+        def reporter(client):
+            while not done.is_set():
+                reports.append(client.get("/api/admin/report").json())
+            reports.append(client.get("/api/admin/report").json())
+            return None
+
+        def buyer(cart_id, code=None):
+            def run(client):
+                return self.checkout(cart_id, coupon=code, client=client)
+            return run
+
+        buyers = [buyer(c, code) for c, code in coupon_carts] + [buyer(c) for c in plain_carts]
+
+        def buyers_then_stop(client):
+            try:
+                with ThreadPoolExecutor(max_workers=len(buyers)) as pool:
+                    return list(pool.map(lambda fn: fn(APIClient()), buyers))
+            finally:
+                done.set()
+
+        _, results = self.run_concurrently([reporter, buyers_then_stop])
+        self.assertTrue(all(r.status_code == 201 for r in results))
+        self.assertGreater(len(reports), 1)
+
+        for report in reports:
+            redeemed = report["coupons"]["redeemed"]
+            self.assertEqual(report["total_discount_cents"], redeemed * mouse_discount, report)
+            self.assertEqual(report["coupons"]["generated"], 3)
+            self.assertEqual(report["coupons"]["available"] + redeemed, 3)
+            self.assertEqual(report["net_revenue_cents"],
+                             report["gross_revenue_cents"] - report["total_discount_cents"])
+            self.assertEqual(report["gross_revenue_cents"],
+                             sum(p["gross_revenue_cents"] for p in report["products"]))
+            # Every order in this test is a single unit.
+            self.assertEqual(report["total_orders"],
+                             sum(p["quantity_sold"] for p in report["products"]))
+        final = reports[-1]
+        self.assertEqual((final["total_orders"], final["coupons"]["redeemed"]), (12, 3))
