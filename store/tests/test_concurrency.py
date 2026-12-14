@@ -65,3 +65,36 @@ class ConcurrentCheckoutTests(StoreTestCase):
 
         self.assertEqual(sorted(r.status_code for r in responses), [201] + [409] * 5)
         self.assertEqual(self.db.coupons.count_documents({}), 1)
+
+
+class ConcurrentCartEditTests(StoreTestCase):
+    def test_concurrent_adds_never_lose_an_update(self):
+        cart_id = self.new_cart()
+        responses = self.run_concurrently([
+            lambda c: c.post(f"/api/carts/{cart_id}/items",
+                             {"product_id": "cable", "quantity": 1}, format="json")
+            for _ in range(4)])
+        # Some adds may give up with 409 after repeated lost races, but every add that
+        # reported success must be reflected: no silent lost update.
+        succeeded = sum(r.status_code == 200 for r in responses)
+        self.assertTrue(all(r.status_code in (200, 409) for r in responses))
+        self.assertGreaterEqual(succeeded, 1)
+        cart = self.client.get(f"/api/carts/{cart_id}").json()
+        self.assertEqual(cart["items"][0]["quantity"], succeeded)
+
+    def test_edit_racing_checkout_never_splits_cart_and_order(self):
+        for _ in range(3):
+            cart_id = self.new_cart(("cable", 1))
+            edit, checkout = self.run_concurrently([
+                lambda c: c.put(f"/api/carts/{cart_id}/items/mouse", {"quantity": 2}, format="json"),
+                lambda c: self.checkout(cart_id, client=c),
+            ])
+            self.assertEqual(checkout.status_code, 201)
+            self.assertIn(edit.status_code, (200, 409))
+            # Whichever won, the order contains exactly the cart's final contents:
+            # an edit either landed before checkout (included) or was rejected.
+            stored = self.db.carts.find_one({"_id": cart_id})
+            self.assertEqual({i["product_id"]: i["quantity"] for i in stored["items"]},
+                             {l["product_id"]: l["quantity"] for l in checkout.json()["lines"]})
+            if edit.status_code == 409:
+                self.assertEqual(edit.json()["error"]["code"], "CART_ALREADY_CHECKED_OUT")

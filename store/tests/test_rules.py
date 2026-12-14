@@ -19,6 +19,20 @@ class CartValidationTests(StoreTestCase):
             self.assertEqual((r.status_code, self.error_code(r)), (status, code), body)
         self.assertEqual(self.client.get(f"/api/carts/{cart_id}").json()["items"], [])
 
+    def test_accumulated_quantity_is_capped(self):
+        cart_id = self.new_cart(("cable", 150))
+        self.db.products.update_one({"_id": "cable"}, {"$set": {"stock": 5000}})
+        self.client.post(f"/api/carts/{cart_id}/items", {"product_id": "cable", "quantity": 800},
+                         format="json")
+        r = self.client.post(f"/api/carts/{cart_id}/items",
+                             {"product_id": "cable", "quantity": 100}, format="json")
+        self.assertEqual((r.status_code, self.error_code(r)), (400, "VALIDATION_ERROR"))
+        self.assertEqual(self.client.get(f"/api/carts/{cart_id}").json()["items"][0]["quantity"], 950)
+
+    def test_unknown_route_uses_error_envelope(self):
+        r = self.client.get("/api/nope")
+        self.assertEqual((r.status_code, self.error_code(r)), (404, "ROUTE_NOT_FOUND"))
+
     def test_quantities_accumulate_update_and_remove(self):
         cart_id = self.new_cart(("cable", 2), ("cable", 3), ("mouse", 1))
         cart = self.client.get(f"/api/carts/{cart_id}").json()

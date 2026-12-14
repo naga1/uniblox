@@ -40,6 +40,7 @@ barrier and fire competing HTTP requests:
 - 6 simultaneous checkouts of one cart: one `201`, five `200` replays, one order, stock charged once.
 - 5 checkouts race for one coupon: exactly one gets the discount. The rest get `409` and leave inventory untouched.
 - 6 simultaneous admin coupon generations: exactly one coupon for the milestone.
+- Concurrent adds to one cart never lose an update, and a cart edit racing its checkout either lands in the order or is rejected. The order always matches the cart's final contents.
 
 ## Seed data
 
@@ -69,9 +70,11 @@ Every error has the same shape. Clients should branch on `code`; HTTP status giv
 | Status | Meaning | Codes |
 |---|---|---|
 | 400 | Malformed body / invalid field | `VALIDATION_ERROR`, `MALFORMED_JSON` |
-| 404 | Resource in the URL path doesn't exist | `CART_NOT_FOUND`, `CART_ITEM_NOT_FOUND`, `ORDER_NOT_FOUND` |
+| 404 | Resource in the URL path (or the route itself) doesn't exist | `CART_NOT_FOUND`, `CART_ITEM_NOT_FOUND`, `ORDER_NOT_FOUND`, `ROUTE_NOT_FOUND` |
 | 409 | Request conflicts with current state (retrying unchanged won't help until state changes) | `INSUFFICIENT_STOCK`, `CART_ALREADY_CHECKED_OUT`, `COUPON_ALREADY_REDEEMED`, `NO_ELIGIBLE_MILESTONE`, `CART_CONCURRENT_MODIFICATION`, `COUPON_GENERATION_CONTENDED` |
 | 422 | Well-formed body referencing something unusable | `PRODUCT_NOT_FOUND`, `COUPON_NOT_FOUND`, `EMPTY_CART` |
+| 503 | Temporary database failure, or a transaction that could not settle in time. Nothing was committed, so retrying is safe. Includes `Retry-After`. | `SERVICE_UNAVAILABLE` |
+| 500 | Unexpected bug | `INTERNAL_ERROR` |
 
 ### Catalog
 
@@ -97,7 +100,7 @@ would fail checkout right now, for example `{"code": "INSUFFICIENT_STOCK", "prod
 
 **`POST /api/carts/{cart_id}/items`** `{"product_id": "cable", "quantity": 2}` → `200` cart.
 If the product is already in the cart, the quantities add up. A retried POST therefore adds twice.
-- `400 VALIDATION_ERROR`: `quantity` must be a JSON integer from 1 to 1000. Strings, floats and booleans are rejected.
+- `400 VALIDATION_ERROR`: `quantity` must be a JSON integer from 1 to 1000, and the resulting line can't exceed 1000. Strings, floats and booleans are rejected.
 - `422 PRODUCT_NOT_FOUND`, `404 CART_NOT_FOUND`
 - `409 INSUFFICIENT_STOCK`: the resulting line quantity exceeds current stock. This is an early check only; stock is not reserved.
 - `409 CART_ALREADY_CHECKED_OUT`

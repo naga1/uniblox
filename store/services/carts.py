@@ -11,10 +11,11 @@ import uuid
 from datetime import datetime, timezone
 
 from ..db import get_db
-from ..errors import Conflict, NotFound, Unprocessable
+from ..errors import Conflict, NotFound, Unprocessable, ValidationFailed
 
 CURRENCY = "USD"
 MAX_EDIT_ATTEMPTS = 5
+MAX_LINE_QUANTITY = 1000
 
 
 def _now():
@@ -87,6 +88,10 @@ def add_item(cart_id: str, product_id: str, quantity: int) -> dict:
         for item in items:
             if item["product_id"] == product_id:
                 item["quantity"] += quantity
+                if item["quantity"] > MAX_LINE_QUANTITY:
+                    raise ValidationFailed(
+                        f"A cart line may hold at most {MAX_LINE_QUANTITY} units.",
+                        {"product_id": product_id, "resulting_quantity": item["quantity"]})
                 _check_stock(product, item["quantity"])
                 return items
         _check_stock(product, quantity)
@@ -136,7 +141,7 @@ def present_cart(cart: dict) -> dict:
             continue
         line_total = product["price_cents"] * item["quantity"]
         subtotal += line_total
-        if item["quantity"] > product["stock"]:
+        if cart["status"] == "open" and item["quantity"] > product["stock"]:
             issues.append({"code": "INSUFFICIENT_STOCK", "product_id": product["_id"],
                            "requested": item["quantity"], "available": product["stock"]})
         lines.append({"product_id": product["_id"], "name": product["name"],
@@ -151,6 +156,7 @@ def present_cart(cart: dict) -> dict:
         "item_count": sum(line["quantity"] for line in lines),
         "subtotal_cents": subtotal,
         # Prices are indicative until checkout; issues predict checkout failures.
+        # For a checked-out cart, the order (order_id) is the authoritative record.
         "issues": issues,
         "created_at": cart["created_at"],
         "updated_at": cart["updated_at"],

@@ -199,7 +199,7 @@ A useful whole-system check: for each product, `initial stock = current stock + 
 
 **Retries and lost responses.** If the server commits but the client never receives the response, the client retries and gets the same order (`200`). If the commit outcome is unknown to the server (network blip during commit), pymongo retries `commitTransaction`, which is idempotent on the server. A domain error (stock, coupon, empty cart) is *not* retried; it aborts the transaction and becomes an HTTP 4xx.
 
-Every claim in this table is backed by a test in `store/tests/test_concurrency.py`, except the cart-edit race, which this document argues for but does not test.
+Every row in this table except the report row is backed by a test in `store/tests/test_concurrency.py`. The cart-edit race test asserts that the cart's final contents always equal the order's lines.
 
 ---
 
@@ -217,11 +217,12 @@ Every claim in this table is backed by a test in `store/tests/test_concurrency.p
 - One envelope: `{"error": {"code", "message", "details"}}`. `code` is a stable contract, `message` is for humans, and `details` carries structured data (short lines with requested and available quantities, the existing `order_id`, the next milestone).
 - Status categories: **400** the request itself is malformed; **404** the resource in the URL doesn't exist; **409** valid, but conflicts with current state (stock, coupon used, cart already checked out, no eligible milestone); **422** well-formed, but the body references something unusable (unknown product or coupon, empty cart).
 - Quantities are validated **strictly**: `"2"`, `2.0`, `true` are rejected, not coerced.
+- Infrastructure failures (pymongo errors, including a transaction that keeps conflicting until `with_transaction` gives up) map to **503 `SERVICE_UNAVAILABLE`** with `Retry-After`. Nothing was committed, so a retry is safe. Unknown routes return `404 ROUTE_NOT_FOUND`, and unexpected bugs return `500 INTERNAL_ERROR`, both in the same envelope.
 - Checkout replay uses `200` vs `201` plus the `Idempotent-Replayed` header, so a client can tell "created now" from "already existed".
 
 ## 7. Implemented vs deferred
 
-**Implemented:** everything in the brief's API list, plus `GET /api/products` and `GET /api/admin/coupons` (needed to discover ids and reconcile). Transactional checkout, idempotent replay, milestone coupons, consistent read-only report, a seed command, and tests for every race listed in §4 except the cart-edit race.
+**Implemented:** everything in the brief's API list, plus `GET /api/products` and `GET /api/admin/coupons` (needed to discover ids and reconcile). Transactional checkout, idempotent replay, milestone coupons, consistent read-only report, a seed command, and tests for the races listed in §4.
 
 **Deliberately deferred:**
 - Authentication and authorization. Admin routes are grouped under `/api/admin/` so a single permission class can protect them.
@@ -257,7 +258,7 @@ approach. I treated all of that as a draft to verify, not as finished work.
 
 **How I validated it**
 - I read every module and traced each invariant in §1 to the line that enforces it.
-- I ran the full suite against a real Atlas cluster (18 tests).
+- I ran the full suite against a real Atlas cluster (22 tests).
 - I ran a **mutation check**: I removed the `stock >= qty` guard and the shortage check in
   `checkout.py`, and the oversell test failed (`8 != 3`). This shows the concurrency test can detect
   a broken implementation rather than passing by luck. Then I restored the code.
@@ -290,7 +291,7 @@ The business semantics in §2 (live pricing, no reservation, one coupon per admi
 1. **Invariant fuzzing under real concurrency.** Run gunicorn with several workers and a load script firing random interleavings of edits, checkouts (with and without coupons) and admin generations. After each run, assert I1–I9, especially `initial stock = stock + sold`. This would also measure retry latency on the limited SKU.
 2. **Transaction retry limits.** Lower `with_transaction`'s effective deadline, add `maxCommitTimeMS`, and map timeout exhaustion to `503` with `Retry-After`. Checkout replay makes that safe for the client.
 3. **`expected_total_cents` precondition** at checkout, so price changes are never a surprise.
-4. **A test for the cart-edit vs checkout race**, which §4 argues for but does not test.
+4. **A report-during-checkout test**: assert that `redeemed coupons = orders with a discount` in every report taken while checkouts run.
 
 ---
 

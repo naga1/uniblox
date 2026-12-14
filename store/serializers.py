@@ -1,6 +1,8 @@
 """Request-body validation only. Responses are built from service-layer dicts."""
 from rest_framework import serializers
 
+from .services.carts import MAX_LINE_QUANTITY
+
 
 class StrictIntegerField(serializers.IntegerField):
     """Accept JSON integers only: reject "2", 2.0, 2.5 and true rather than coercing."""
@@ -10,8 +12,6 @@ class StrictIntegerField(serializers.IntegerField):
             self.fail("invalid")
         return super().to_internal_value(data)
 
-
-MAX_LINE_QUANTITY = 1000
 
 
 class AddItemSerializer(serializers.Serializer):
