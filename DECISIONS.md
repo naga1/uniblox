@@ -291,10 +291,30 @@ The business semantics in §2 (live pricing, no reservation, one coupon per admi
 
 ## 10. With two more hours, I would first examine
 
-1. **Invariant fuzzing under real concurrency.** Run gunicorn with several workers and a load script firing random interleavings of edits, checkouts (with and without coupons) and admin generations. After each run, assert I1–I9, especially `initial stock = stock + sold`. This would also measure retry latency on the limited SKU.
-2. **Transaction retry limits.** Lower `with_transaction`'s effective deadline, add `maxCommitTimeMS`, and map timeout exhaustion to `503` with `Retry-After`. Checkout replay makes that safe for the client.
-3. **`expected_total_cents` precondition** at checkout, so price changes are never a surprise.
-4. **Checkout latency under contention**: record how many `with_transaction` retries a hot-SKU checkout needs, and expose that as a metric.
+**Benchmarking: p50, p95 and p99 latency under realistic and adversarial load.** The tests prove
+the invariants hold under contention. They don't show what contention *costs*, and in this design
+the cost is hidden in `with_transaction()` retries, which only appear as tail latency.
+
+1. **Setup.** Run gunicorn with several workers against Atlas, and drive it with a load generator
+   (Locust or k6) from a machine near the cluster's region, so network round-trips don't dominate.
+2. **Scenarios**, each run at increasing concurrency (10 → 50 → 200 virtual users):
+   - *Spread load:* checkouts across all products, so there are few write conflicts. This is the baseline.
+   - *Hot SKU:* everyone buys the limited product. This is the worst case for write-conflict retries.
+   - *Coupon contention:* many checkouts presenting the same coupon.
+   - *Retry storm:* clients re-sending the same checkout, to measure replay cost.
+   - *Mixed:* cart edits and admin report calls alongside checkouts.
+3. **Measure** p50 / p95 / p99 latency per endpoint, throughput, and error rate by code (`409` vs
+   `503`). Also count transaction retries per checkout so tail latency can be explained, not just observed.
+4. **Verify after every run** that the invariants still hold: `initial stock = current stock + units sold`,
+   redeemed coupons = orders with a discount, and the report matches the orders.
+
+What I expect the numbers to show, and what I'd do about them:
+- p50 should be roughly flat across scenarios. Hot-SKU p99 should grow with concurrency because of
+  conflict retries. If it approaches the HTTP timeout, I'd bound `with_transaction`'s retry window,
+  add `maxCommitTimeMS`, and return a fast `503` (already mapped) rather than a slow success.
+- If the report's p99 grows with order volume (full aggregation inside a snapshot transaction),
+  that is the trigger for pre-aggregated reporting (§8).
+- If cart edits show `CART_CONCURRENT_MODIFICATION` under load, I'd revisit the retry budget in `_edit`.
 
 ---
 
