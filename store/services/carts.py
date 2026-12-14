@@ -97,16 +97,18 @@ def add_item(cart_id: str, product_id: str, quantity: int) -> dict:
 
 
 def set_item_quantity(cart_id: str, product_id: str, quantity: int) -> dict:
+    """Set the absolute quantity, adding the line if absent. Unlike add_item this is
+    idempotent, so it is the safe operation for clients that retry on timeout."""
     product = _load_product(product_id)
+    _check_stock(product, quantity)
 
     def mutate(items):
         for item in items:
             if item["product_id"] == product_id:
-                _check_stock(product, quantity)
                 item["quantity"] = quantity
                 return items
-        raise NotFound("Product is not in this cart.", {"product_id": product_id},
-                       code="CART_ITEM_NOT_FOUND")
+        items.append({"product_id": product_id, "quantity": quantity})
+        return items
 
     return _edit(cart_id, mutate)
 
